@@ -32,7 +32,8 @@ BEFORE claiming any status or expressing satisfaction:
 4. VERIFY: Does output confirm the claim?
    - If NO: State actual status with evidence
    - If YES: State claim WITH evidence
-5. ONLY THEN: Make the claim
+5. If the work introduced domain terminology or a new abstraction, confirm whether superpowers:semantic-context-check or superpowers:project-ubiquitous-language was used, or state why it did not apply.
+6. ONLY THEN: Make the claim
 
 Skip any step = lying, not verifying
 ```
