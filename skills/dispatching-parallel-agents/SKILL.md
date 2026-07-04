@@ -1,182 +1,273 @@
 ---
 name: dispatching-parallel-agents
-description: Use when facing 2+ independent tasks that can be worked on without shared state or sequential dependencies
+description: Use whenever dispatching work to subagents, especially when tasks depend on local plans, specs, tickets, or other project documents and missing context could degrade quality or auditability.
 ---
 
 # Dispatching Parallel Agents
 
 ## Overview
 
-You delegate tasks to specialized agents with isolated context. By precisely crafting their instructions and context, you ensure they stay focused and succeed at their task. They should never inherit your session's context or history — you construct exactly what they need. This also preserves your own context for coordination work.
+Dispatching agents well is not just about parallelism. It is about **controlling context, ownership, and verification** so the agent solves the right problem and the result can survive audit.
 
-When you have multiple unrelated failures (different test files, different subsystems, different bugs), investigating them sequentially wastes time. Each investigation is independent and can happen in parallel.
-
-**Core principle:** Dispatch one agent per independent problem domain. Let them work concurrently.
+**Core principle:** Every agent task gets an explicit execution envelope. For all agent work, use the base protocol. For tasks with higher semantic or documentary risk, escalate to the high-context protocol.
 
 ## When to Use
 
-```dot
-digraph when_to_use {
-    "Multiple failures?" [shape=diamond];
-    "Are they independent?" [shape=diamond];
-    "Single agent investigates all" [shape=box];
-    "One agent per problem domain" [shape=box];
-    "Can they work in parallel?" [shape=diamond];
-    "Sequential agents" [shape=box];
-    "Parallel dispatch" [shape=box];
+**Always use this skill before dispatching subagents.**
 
-    "Multiple failures?" -> "Are they independent?" [label="yes"];
-    "Are they independent?" -> "Single agent investigates all" [label="no - related"];
-    "Are they independent?" -> "Can they work in parallel?" [label="yes"];
-    "Can they work in parallel?" -> "Parallel dispatch" [label="yes"];
-    "Can they work in parallel?" -> "Sequential agents" [label="no - shared state"];
+Use it for:
+- any delegated implementation task;
+- parallel work across independent domains;
+- single-agent delegation where context loss would be costly;
+- tasks that depend on plans, specs, ADRs, tickets, or operational notes;
+- tasks that will require independent audit afterward.
+
+Do not use parallel dispatch when:
+- tasks edit the same files or same narrow write surface;
+- one task is blocked on another's result;
+- the problem is still exploratory and not yet decomposed.
+
+## Protocol Levels
+
+### Base Protocol
+
+Use this for **all** agent dispatches.
+
+Required:
+- isolate the work in a safe scope;
+- give the agent a concrete task, owned files, and success criteria;
+- use real file paths, not vague references;
+- tell the agent what verification to run;
+- require a concise summary of changes and verification;
+- perform independent audit after the agent returns.
+
+### High-Context Protocol
+
+Escalate when the task depends materially on project context or the cost of semantic error is high.
+
+Add:
+- local synchronization of relevant documents into the agent's worktree if they are not already present there;
+- prompt preflight before dispatch;
+- optional premortem of the prompt when ambiguity or semantic drift is plausible;
+- stronger audit focused on plan/spec adherence, not just green tests.
+
+## Decision Rule
+
+```dot
+digraph dispatch_protocol {
+    "Need a subagent?" [shape=diamond];
+    "Use base protocol" [shape=box];
+    "High semantic or document risk?" [shape=diamond];
+    "Add high-context protocol" [shape=box];
+    "Can tasks run independently?" [shape=diamond];
+    "Parallel dispatch" [shape=box];
+    "Sequential dispatch" [shape=box];
+
+    "Need a subagent?" -> "Use base protocol" [label="yes"];
+    "Use base protocol" -> "High semantic or document risk?";
+    "High semantic or document risk?" -> "Add high-context protocol" [label="yes"];
+    "High semantic or document risk?" -> "Can tasks run independently?" [label="no"];
+    "Add high-context protocol" -> "Can tasks run independently?";
+    "Can tasks run independently?" -> "Parallel dispatch" [label="yes"];
+    "Can tasks run independently?" -> "Sequential dispatch" [label="no"];
 }
 ```
 
-**Use when:**
-- 3+ test files failing with different root causes
-- Multiple subsystems broken independently
-- Each problem can be understood without context from others
-- No shared state between investigations
+## Base Protocol
 
-**Don't use when:**
-- Failures are related (fix one might fix others)
-- Need to understand full system state
-- Agents would interfere with each other
+### 1. Define the unit of work
 
-## The Pattern
+Each agent should own:
+- one task;
+- one clear goal;
+- a disjoint write surface where possible;
+- explicit constraints.
 
-### 1. Identify Independent Domains
+Bad:
+- "Fix the project"
+- "Handle everything in this area"
 
-Group failures by what's broken:
-- File A tests: Tool approval flow
-- File B tests: Batch completion behavior
-- File C tests: Abort functionality
+Good:
+- "Implement Task 4 in these two files and do not touch UI files"
+- "Investigate failing tests in this file only"
 
-Each domain is independent - fixing tool approval doesn't affect abort tests.
+### 2. Provide real paths and concrete outputs
 
-### 2. Create Focused Agent Tasks
+Always give:
+- absolute or worktree-real file paths;
+- the exact plan or task reference if one exists;
+- expected verification commands;
+- expected return format.
 
-Each agent gets:
-- **Specific scope:** One test file or subsystem
-- **Clear goal:** Make these tests pass
-- **Constraints:** Don't change other code
-- **Expected output:** Summary of what you found and fixed
+Required outputs:
+- files changed;
+- what was implemented;
+- what was verified;
+- unresolved risks or limitations.
 
-### 3. Dispatch in Parallel
+### 3. State ownership and boundaries
 
-```typescript
-// In Claude Code / AI environment
-Task("Fix agent-tool-abort.test.ts failures")
-Task("Fix batch-completion-behavior.test.ts failures")
-Task("Fix tool-approval-race-conditions.test.ts failures")
-// All three run concurrently
-```
+Tell the agent:
+- which files it owns;
+- which files it must not change;
+- whether it is alone in the codebase;
+- whether other agents may be editing nearby areas.
 
-### 4. Review and Integrate
+### 4. Audit after completion
 
-When agents return:
-- Read each summary
-- Verify fixes don't conflict
-- Run full test suite
-- Integrate all changes
+Do not trust agent self-review as final evidence.
 
-## Agent Prompt Structure
+After the agent returns:
+- inspect the diff;
+- verify scope compliance;
+- run or review verification;
+- look for semantic drift against the real task.
 
-Good agent prompts are:
-1. **Focused** - One clear problem domain
-2. **Self-contained** - All context needed to understand the problem
-3. **Specific about output** - What should the agent return?
+## High-Context Protocol
 
-```markdown
-Fix the 3 failing tests in src/agents/agent-tool-abort.test.ts:
+Use this when:
+- the task depends on a spec, plan, ADR, runbook, or ticket thread;
+- the task could go green locally while still solving the wrong problem;
+- persistence, contracts, naming, release semantics, or security boundaries are involved;
+- the cost of a wrong interpretation is high.
 
-1. "should abort tool with partial output capture" - expects 'interrupted at' in message
-2. "should handle mixed completed and aborted tools" - fast tool aborted instead of completed
-3. "should properly track pendingToolCount" - expects 3 results but gets 0
+### 1. Sync documentary context into the worktree
 
-These are timing/race condition issues. Your task:
+If the necessary documents are not available in the agent's worktree, copy them there before dispatch.
 
-1. Read the test file and understand what each test verifies
-2. Identify root cause - timing issues or actual bugs?
-3. Fix by:
-   - Replacing arbitrary timeouts with event-based waiting
-   - Fixing bugs in abort implementation if found
-   - Adjusting test expectations if testing changed behavior
+Typical examples:
+- specification;
+- implementation plan;
+- architecture notes;
+- audit document;
+- execution notes;
+- task tracker export.
 
-Do NOT just increase timeouts - find the real issue.
+The rule is not "copy these exact files". The rule is: **the agent's disk context must match the task's real documentary dependencies**.
 
-Return: Summary of what you found and what you fixed.
-```
+### 2. Preflight the prompt
+
+Before dispatch, check:
+1. Does the task depend on documents or decisions outside normal code context?
+2. Are those materials available in the agent's worktree?
+3. Does the prompt use real paths?
+4. Is success defined in a verifiable way?
+5. Is write ownership clear?
+6. Is required verification clear?
+7. Is there an obvious way the agent could satisfy the prompt locally but still miss the real goal?
+
+If the answer to 7 is yes, strengthen the prompt before dispatch.
+
+### 3. Premortem the prompt when needed
+
+For high-risk tasks, do a short prompt premortem:
+- how could this prompt fail?
+- what context might still be missing?
+- what "apparently correct" result would actually be weak?
+
+Do not run a giant project premortem every time. This is a compact check for prompt fragility.
+
+## Prompt Structure
+
+Every agent prompt should include:
+
+1. **Task identity**
+   - what task this is;
+   - what success means.
+
+2. **Scope**
+   - files owned;
+   - files excluded.
+
+3. **Context**
+   - relevant docs, paths, or task references.
+
+4. **Constraints**
+   - no unrelated refactors;
+   - preserve existing behavior unless task says otherwise;
+   - do not revert others' changes.
+
+5. **Verification**
+   - exact commands to run.
+
+6. **Return contract**
+   - files changed;
+   - summary;
+   - verification results;
+   - remaining concerns.
+
+## Parallel vs Sequential Dispatch
+
+Use parallel dispatch only when tasks are truly independent.
+
+Parallel is good for:
+- separate failing test files with different causes;
+- different subsystems;
+- read-only investigations with disjoint questions;
+- multiple bounded code changes with separate write sets.
+
+Sequential is better when:
+- tasks share files or state;
+- one task changes the assumptions of another;
+- the second task needs the first result immediately.
+
+## Audit Standard
+
+Independent audit is part of the protocol, not optional cleanup.
+
+Audit should check:
+- did the agent solve the intended problem;
+- did it stay within scope;
+- did verification really cover the change;
+- did the result align with plan/spec semantics where relevant;
+- what did the agent not notice about its own work.
+
+For high-context tasks, audit must evaluate:
+- documentary adherence;
+- semantic alignment;
+- quality of boundaries, not just passing tests.
 
 ## Common Mistakes
 
-**❌ Too broad:** "Fix all the tests" - agent gets lost
-**✅ Specific:** "Fix agent-tool-abort.test.ts" - focused scope
+**Too little context**
+- Agent gets a task name but not the governing documents.
 
-**❌ No context:** "Fix the race condition" - agent doesn't know where
-**✅ Context:** Paste the error messages and test names
+**Context only in chat history**
+- Agent cannot inspect the real files from its own worktree.
 
-**❌ No constraints:** Agent might refactor everything
-**✅ Constraints:** "Do NOT change production code" or "Fix tests only"
+**Vague file ownership**
+- Agents wander into unrelated files or collide with each other.
 
-**❌ Vague output:** "Fix it" - you don't know what changed
-**✅ Specific:** "Return summary of root cause and changes"
+**Green test over-trust**
+- A passing test is accepted as proof the right problem was solved.
 
-## When NOT to Use
+**No post-return audit**
+- Controller assumes the agent's self-report is enough.
 
-**Related failures:** Fixing one might fix others - investigate together first
-**Need full context:** Understanding requires seeing entire system
-**Exploratory debugging:** You don't know what's broken yet
-**Shared state:** Agents would interfere (editing same files, using same resources)
+**Using the heavy protocol everywhere**
+- Adds friction on trivial tasks without measurable value.
 
-## Real Example from Session
+## Minimal Checklist
 
-**Scenario:** 6 test failures across 3 files after major refactoring
+Before dispatch:
+- [ ] Task is bounded
+- [ ] Ownership is clear
+- [ ] Real paths are provided
+- [ ] Verification is specified
+- [ ] Base protocol is satisfied
+- [ ] If needed, high-context protocol is satisfied
 
-**Failures:**
-- agent-tool-abort.test.ts: 3 failures (timing issues)
-- batch-completion-behavior.test.ts: 2 failures (tools not executing)
-- tool-approval-race-conditions.test.ts: 1 failure (execution count = 0)
+After return:
+- [ ] Diff reviewed
+- [ ] Verification reviewed or rerun
+- [ ] Scope compliance checked
+- [ ] Semantic alignment checked
+- [ ] Risks recorded
 
-**Decision:** Independent domains - abort logic separate from batch completion separate from race conditions
+## Reusable Rule
 
-**Dispatch:**
-```
-Agent 1 → Fix agent-tool-abort.test.ts
-Agent 2 → Fix batch-completion-behavior.test.ts
-Agent 3 → Fix tool-approval-race-conditions.test.ts
-```
+Default stance:
+- **Base protocol: mandatory**
+- **High-context protocol: apply whenever document dependence or semantic risk is materially high**
 
-**Results:**
-- Agent 1: Replaced timeouts with event-based waiting
-- Agent 2: Fixed event structure bug (threadId in wrong place)
-- Agent 3: Added wait for async tool execution to complete
-
-**Integration:** All fixes independent, no conflicts, full suite green
-
-**Time saved:** 3 problems solved in parallel vs sequentially
-
-## Key Benefits
-
-1. **Parallelization** - Multiple investigations happen simultaneously
-2. **Focus** - Each agent has narrow scope, less context to track
-3. **Independence** - Agents don't interfere with each other
-4. **Speed** - 3 problems solved in time of 1
-
-## Verification
-
-After agents return:
-1. **Review each summary** - Understand what changed
-2. **Check for conflicts** - Did agents edit same code?
-3. **Run full suite** - Verify all fixes work together
-4. **Spot check** - Agents can make systematic errors
-
-## Real-World Impact
-
-From debugging session (2025-10-03):
-- 6 failures across 3 files
-- 3 agents dispatched in parallel
-- All investigations completed concurrently
-- All fixes integrated successfully
-- Zero conflicts between agent changes
+This keeps the workflow disciplined without forcing maximum ceremony onto every trivial delegation.
